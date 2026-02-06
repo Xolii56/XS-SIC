@@ -1,0 +1,153 @@
+{
+  "activation": {
+    "mode": "wake",
+    "ptt_source": "keyboard",
+    "ptt_key": "f9",
+    "ptt_joystick": {
+      "device_index": 0,
+      "button_index": 0
+    },
+    "wake_words": [
+      "control"
+    ],
+    "wake": {
+      "armed_timeout_s": 6.0,
+      "silence_to_finalize_s": 1.1,
+      "min_listen_after_wake_s": 1.2,
+      "require_speech_after_wake": true
+    }
+  },
+  "audio": {
+    "vosk_model_path": "vosk-model-small-es-0.42",
+    "input_device": 2
+  },
+  "feedback": {
+    "beep_enabled": true,
+    "beep_freq_hz": 1200,
+    "beep_duration_ms": 120
+  },
+  "output": {
+    "backend": "vjoy",
+    "vjoy": {
+      "device_id": 1,
+      "button_tap_ms": 80
+    }
+  },
+  "commands": [
+    {
+      "id": "despierta",
+      "phrases": [
+        "despierta"
+      ],
+      "action": {
+        "type": "vjoy_button",
+        "button": 1,
+        "mode": "tap",
+        "tap_ms": 80
+      }
+    },
+    {
+      "id": "nocturna",
+      "phrases": [
+        "nocturna"
+      ],
+      "action": {
+        "type": "vjoy_button",
+        "button": 2,
+        "mode": "tap",
+        "tap_ms": 80
+      }
+    },
+    {
+      "id": "puertas",
+      "phrases": [
+        "puertas",
+        "abrir puertas"
+      ],
+      "action": {
+        "type": "vjoy_button",
+        "button": 3,
+        "mode": "tap",
+        "tap_ms": 80
+      }
+    },
+    {
+      "id": "control",
+      "phrases": [
+        "control",
+        "atc"
+      ],
+      "action": {
+        "type": "vjoy_button",
+        "button": 4,
+        "mode": "tap",
+        "tap_ms": 80
+      }
+    },
+    {
+      "id": "salta",
+      "phrases": [
+        "salta",
+        "saltar"
+      ],
+      "action": {
+        "type": "vjoy_button",
+        "button": 5,
+        "mode": "tap",
+        "tap_ms": 80
+      }
+    },
+    {
+      "id": "autodestruccion",
+      "phrases": [
+        "autodestruccion",
+        "autodestrucción"
+      ],
+      "action": {
+        "type": "vjoy_button",
+        "button": 6,
+        "mode": "hold",
+        "hold_ms": 2000
+      }
+    },
+    {
+      "id": "velocidad_30",
+      "phrases": [
+        "velocidad treinta",
+        "velocidad 30"
+      ],
+      "action": {
+        "type": "vjoy_axis",
+        "axis": "x",
+        "mode": "set_percent",
+        "percent": 30
+      }
+    },
+    {
+      "id": "sube_velocidad",
+      "phrases": [
+        "sube velocidad",
+        "aumenta velocidad"
+      ],
+      "action": {
+        "type": "vjoy_axis",
+        "axis": "x",
+        "mode": "inc_percent",
+        "delta_percent": 5
+      }
+    },
+    {
+      "id": "baja_velocidad",
+      "phrases": [
+        "baja velocidad",
+        "reduce velocidad"
+      ],
+      "action": {
+        "type": "vjoy_axis",
+        "axis": "x",
+        "mode": "inc_percent",
+        "delta_percent": -5
+      }
+    }
+  ]
+}

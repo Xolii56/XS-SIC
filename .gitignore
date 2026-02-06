@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# venv
+.venv/
+venv/
+
+# logs / runtime
+*.log
+*.tmp
+.DS_Store
+
+# modelos grandes (opcional)
+models/
+vosk-model*/

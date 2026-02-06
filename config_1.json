@@ -1,0 +1,142 @@
+{
+  "activation": {
+    "mode": "ptt",
+    "ptt_key": "f9",
+    "wake_words": [
+      "control"
+    ],
+    "wake": {
+      "armed_timeout_s": 6.0,
+      "silence_to_finalize_s": 1.0,
+      "min_listen_after_wake_s": 1.2,
+      "require_speech_after_wake": true
+    },
+    "ptt_source": "joystick",
+    "ptt_joystick": {
+      "device_index": 1,
+      "button_index": 4
+    }
+  },
+  "audio": {
+    "vosk_model_path": "vosk-model-small-es-0.42",
+    "input_device": 15
+  },
+  "feedback": {
+    "beep_enabled": true,
+    "beep_freq_hz": 400,
+    "beep_duration_ms": 50
+  },
+  "commands": [
+    {
+      "id": "nocturna",
+      "phrases": [
+        "nocturna"
+      ],
+      "action": {
+        "type": "hotkey",
+        "keys": [
+          {
+            "key": "alt",
+            "side": "right"
+          },
+          {
+            "key": "l"
+          }
+        ]
+      }
+    },
+    {
+      "id": "salta",
+      "phrases": [
+        "salta"
+      ],
+      "action": {
+        "type": "tap",
+        "key": {
+          "key": "space"
+        }
+      }
+    },
+    {
+      "id": "bengalas",
+      "phrases": [
+        "bengalas"
+      ],
+      "action": {
+        "type": "hotkey",
+        "keys": [
+          {
+            "key": "ctrl",
+            "side": "left"
+          },
+          {
+            "key": "h"
+          }
+        ]
+      }
+    },
+    {
+      "id": "humo",
+      "phrases": [
+        "humo"
+      ],
+      "action": {
+        "type": "tap",
+        "key": {
+          "key": "j"
+        }
+      }
+    },
+    {
+      "id": "Flight Ready",
+      "phrases": [
+        "despierta"
+      ],
+      "action": {
+        "type": "hotkey",
+        "keys": [
+          {
+            "key": "alt",
+            "side": "right"
+          },
+          {
+            "key": "r"
+          }
+        ]
+      }
+    },
+    {
+      "id": "autodestrucción",
+      "phrases": [
+        "autodestruccion",
+        "autodestrucción"
+      ],
+      "action": {
+        "type": "hold",
+        "key": {
+          "key": "backspace"
+        },
+        "seconds": 2.0
+      }
+    },
+    {
+      "id": "ATC",
+      "phrases": [
+        "despegue",
+        "aterrizaje"
+      ],
+      "action": {
+        "type": "hotkey",
+        "keys": [
+          {
+            "key": "alt",
+            "side": "left"
+          },
+          {
+            "key": "n"
+          }
+        ]
+      }
+    }
+  ]
+}
