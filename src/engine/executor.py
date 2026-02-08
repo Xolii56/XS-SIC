@@ -13,11 +13,13 @@ def _sleep_ms(ms: int) -> None:
     time.sleep(max(0.0, int(ms) / 1000.0))
 
 
+# -------------------------
+# Keyboard backend (legacy)
+# -------------------------
 def _exec_keyboard(action: Dict[str, Any]) -> None:
     at = action.get("type")
 
     if at == "key_combo":
-        # combo: "ctrl+shift+a" etc
         combo = action.get("combo")
         if not isinstance(combo, str) or not combo.strip():
             raise ValueError("key_combo requiere 'combo'")
@@ -45,6 +47,9 @@ def _exec_keyboard(action: Dict[str, Any]) -> None:
         raise ValueError(f"Tipo de action keyboard no soportado: {at}")
 
 
+# -------------------------
+# vJoy backend
+# -------------------------
 def _exec_vjoy(action: Dict[str, Any], vjoy_cfg: Dict[str, Any]) -> None:
     dev_id = int(vjoy_cfg.get("device_id", 1))
     vj = get_vjoy(dev_id)
@@ -73,17 +78,28 @@ def _exec_vjoy(action: Dict[str, Any], vjoy_cfg: Dict[str, Any]) -> None:
 
     elif at == "vjoy_axis":
         axis = str(action.get("axis", "x")).lower()
-        mode = str(action.get("mode", "set")).lower()
+        mode = str(action.get("mode", "set_percent")).lower()
+
+        # OJO IMPORTANTE:
+        # - El motor (voice_engine) ya resuelve from_param -> percent/value.
+        # - Aquí NO pedimos params, solo ejecutamos lo que venga en action.
 
         if mode == "set_raw":
+            if "value" not in action:
+                raise ValueError("vjoy_axis set_raw requiere 'value'")
             value = int(action.get("value"))
             vj.axis_set_raw(axis, value)
 
         elif mode == "set_percent":
+            # Aceptamos percent siempre que venga (aunque exista from_param)
+            if "percent" not in action:
+                raise ValueError("vjoy_axis set_percent requiere 'percent' (el motor debe inyectarlo si es dinámico)")
             percent = float(action.get("percent"))
             vj.axis_set_percent(axis, percent)
 
         elif mode == "inc_percent":
+            if "delta_percent" not in action:
+                raise ValueError("vjoy_axis inc_percent requiere 'delta_percent'")
             delta = float(action.get("delta_percent"))
             vj.axis_inc_percent(axis, delta)
 
@@ -113,11 +129,9 @@ def execute_action(action: Dict[str, Any], cfg: Dict[str, Any]) -> None:
     elif backend == "vjoy":
         _exec_vjoy(action, vjoy_cfg)
     elif backend == "both":
-        # útil para test
         try:
             _exec_keyboard(action)
         except Exception:
-            # no queremos parar si keyboard falla (por ejemplo right-alt raro)
             pass
         _exec_vjoy(action, vjoy_cfg)
     else:

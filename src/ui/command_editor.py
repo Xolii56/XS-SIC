@@ -54,7 +54,7 @@ def _pretty_key(k: Dict[str, Any]) -> str:
 def action_to_preview(action: Dict[str, Any]) -> str:
     t = action.get("type")
 
-    # --- Keyboard actions (legacy) ---
+    # --- Keyboard actions ---
     if t == "tap":
         k = action.get("key", {}).get("key", "?")
         return (k.upper() if isinstance(k, str) and len(k) == 1 else str(k))
@@ -72,7 +72,7 @@ def action_to_preview(action: Dict[str, Any]) -> str:
         parts = [_pretty_key(x) for x in action.get("keys", [])]
         return " + ".join(parts) if parts else "?"
 
-    # --- vJoy actions (new) ---
+    # --- vJoy actions ---
     if t == "vjoy_button":
         b = action.get("button", "?")
         mode = str(action.get("mode", "tap"))
@@ -91,6 +91,15 @@ def action_to_preview(action: Dict[str, Any]) -> str:
     if t == "vjoy_axis":
         axis = str(action.get("axis", "?")).lower()
         mode = str(action.get("mode", "set_percent"))
+
+        # NUEVO: parametrizado
+        if action.get("from_param") == "x":
+            if mode == "set_percent":
+                return f"vJoy {axis.upper()} = {{x}}%"
+            if mode == "inc_percent":
+                return f"vJoy {axis.upper()} += {{x}}%"
+            return f"vJoy {axis.upper()} (param {{x}})"
+
         if mode == "set_percent":
             p = float(action.get("percent", 50))
             return f"vJoy {axis.upper()} = {p:.0f}%"
@@ -110,11 +119,9 @@ def action_to_preview(action: Dict[str, Any]) -> str:
 # Dialogo de captura (Qt)
 # ----------------------------
 def _qt_key_to_name(qt_key: int, text: str) -> Optional[str]:
-    # Funciones
     if Qt.Key_F1 <= qt_key <= Qt.Key_F24:
         return f"f{qt_key - Qt.Key_F1 + 1}"
 
-    # Especiales
     mapping = {
         Qt.Key_Space: "space",
         Qt.Key_Tab: "tab",
@@ -132,7 +139,6 @@ def _qt_key_to_name(qt_key: int, text: str) -> Optional[str]:
     if qt_key in mapping:
         return mapping[qt_key]
 
-    # Letras / números
     if text and len(text) == 1:
         c = text.lower()
         if c.isalpha() or c.isdigit():
@@ -142,7 +148,6 @@ def _qt_key_to_name(qt_key: int, text: str) -> Optional[str]:
 
 
 class CaptureKeyDialog(QDialog):
-    """Captura UNA tecla (no combos)."""
     def __init__(self, parent=None, title="Capturar tecla"):
         super().__init__(parent)
         self.setWindowTitle(title)
@@ -186,11 +191,6 @@ class CaptureKeyDialog(QDialog):
 
 
 class CaptureHotkeyDialog(QDialog):
-    """
-    Captura combo:
-    - Mantén modificadores y pulsa tecla final.
-    - Left/Right se detecta con GetAsyncKeyState.
-    """
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Capturar combo")
@@ -227,7 +227,6 @@ class CaptureHotkeyDialog(QDialog):
             self.reject()
             return
 
-        # Ignorar si es SOLO un modificador
         if e.key() in (Qt.Key_Control, Qt.Key_Shift, Qt.Key_Alt):
             return
 
@@ -238,19 +237,16 @@ class CaptureHotkeyDialog(QDialog):
 
         keys: List[Dict[str, Any]] = []
 
-        # Ctrl
         if _vk_down(VK_LCONTROL):
             keys.append({"key": "ctrl", "side": "left"})
         if _vk_down(VK_RCONTROL):
             keys.append({"key": "ctrl", "side": "right"})
 
-        # Alt
         if _vk_down(VK_LMENU):
             keys.append({"key": "alt", "side": "left"})
         if _vk_down(VK_RMENU):
             keys.append({"key": "alt", "side": "right"})
 
-        # Shift
         if _vk_down(VK_LSHIFT):
             keys.append({"key": "shift", "side": "left"})
         if _vk_down(VK_RSHIFT):
@@ -269,7 +265,7 @@ class CommandEditor(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Editar comando" if cmd else "Nuevo comando")
         self.setModal(True)
-        self.resize(640, 740)
+        self.resize(640, 780)
 
         root = QVBoxLayout(self)
 
@@ -297,7 +293,7 @@ class CommandEditor(QDialog):
         self.btn_add_phrase.clicked.connect(self._on_add_phrase)
         self.btn_del_phrase.clicked.connect(self._on_del_phrase)
 
-        # Tipo (ahora incluye vJoy)
+        # Tipo
         row_type = QHBoxLayout()
         row_type.addWidget(QLabel("Tipo:"))
         self.cmb_type = QComboBox()
@@ -405,7 +401,7 @@ class CommandEditor(QDialog):
         row_vb1.addSpacing(20)
         row_vb1.addWidget(QLabel("Modo:"))
         self.cmb_vjoy_btn_mode = QComboBox()
-        self.cmb_vjoy_btn_mode.addItems(VJOY_BTN_MODES)  # tap/double/hold
+        self.cmb_vjoy_btn_mode.addItems(VJOY_BTN_MODES)
         row_vb1.addWidget(self.cmb_vjoy_btn_mode, 1)
         lay_vb.addLayout(row_vb1)
 
@@ -445,9 +441,16 @@ class CommandEditor(QDialog):
         row_va1.addSpacing(20)
         row_va1.addWidget(QLabel("Modo:"))
         self.cmb_vjoy_axis_mode = QComboBox()
-        self.cmb_vjoy_axis_mode.addItems(VJOY_AXIS_MODES)  # set_percent/inc_percent/set_raw
+        self.cmb_vjoy_axis_mode.addItems(VJOY_AXIS_MODES)
         row_va1.addWidget(self.cmb_vjoy_axis_mode, 1)
         lay_va.addLayout(row_va1)
+
+        # NUEVO: checkbox param {x}
+        row_va_param = QHBoxLayout()
+        self.chk_va_param_x = QCheckBox("Usar parámetro {x} (0–100) en vez de valor fijo")
+        row_va_param.addWidget(self.chk_va_param_x)
+        row_va_param.addStretch(1)
+        lay_va.addLayout(row_va_param)
 
         row_va2 = QHBoxLayout()
         self.lbl_va_percent = QLabel("Percent (0-100):")
@@ -476,7 +479,7 @@ class CommandEditor(QDialog):
         row_va2.addStretch(1)
         lay_va.addLayout(row_va2)
 
-        # Preview (vale para todos)
+        # Preview
         self.lbl_preview = QLabel("Binding: -")
         self.lbl_preview.setTextInteractionFlags(Qt.TextSelectableByMouse)
         root.addWidget(self.lbl_preview)
@@ -501,7 +504,6 @@ class CommandEditor(QDialog):
         self.btn_cap_double.clicked.connect(self._cap_double)
         self.btn_cap_hotkey.clicked.connect(self._cap_hotkey)
 
-        # update preview triggers
         for w in [
             # keyboard
             self.cmb_tap_key, self.cmb_hold_key, self.spn_hold_sec,
@@ -511,7 +513,8 @@ class CommandEditor(QDialog):
             # vjoy button
             self.spn_vjoy_btn, self.cmb_vjoy_btn_mode, self.spn_vb_tap_ms, self.spn_vb_gap_ms, self.spn_vb_hold_ms,
             # vjoy axis
-            self.cmb_vjoy_axis, self.cmb_vjoy_axis_mode, self.spn_va_percent, self.spn_va_delta, self.spn_va_raw,
+            self.cmb_vjoy_axis, self.cmb_vjoy_axis_mode, self.chk_va_param_x,
+            self.spn_va_percent, self.spn_va_delta, self.spn_va_raw,
         ]:
             try:
                 w.currentTextChanged.connect(self._update_preview)
@@ -526,9 +529,9 @@ class CommandEditor(QDialog):
             except Exception:
                 pass
 
-        # extra: al cambiar modo de vjoy, refrescar visibilidad de campos
         self.cmb_vjoy_btn_mode.currentTextChanged.connect(self._refresh_vjoy_btn_fields)
         self.cmb_vjoy_axis_mode.currentTextChanged.connect(self._refresh_vjoy_axis_fields)
+        self.chk_va_param_x.stateChanged.connect(self._refresh_vjoy_axis_fields)
 
         if cmd:
             self._load_cmd(cmd)
@@ -597,20 +600,19 @@ class CommandEditor(QDialog):
         t = str(action.get("type", "tap"))
 
         idx = self.cmb_type.findText(t)
-        if idx >= 0:
-            self.cmb_type.setCurrentIndex(idx)
-        else:
-            self.cmb_type.setCurrentIndex(0)
+        self.cmb_type.setCurrentIndex(idx if idx >= 0 else 0)
 
-        # Keyboard legacy
         if t == "tap":
             self._set_combo(self.cmb_tap_key, action.get("key", {}).get("key", "space"))
+
         elif t == "hold":
             self._set_combo(self.cmb_hold_key, action.get("key", {}).get("key", "backspace"))
             self.spn_hold_sec.setValue(float(action.get("seconds", 2.0)))
+
         elif t == "double_tap":
             self._set_combo(self.cmb_double_key, action.get("key", {}).get("key", "space"))
             self.spn_double_ms.setValue(int(action.get("interval_ms", 120)))
+
         elif t == "hotkey":
             keys = action.get("keys", [])
             for c in [self.chk_lctrl, self.chk_rctrl, self.chk_lalt, self.chk_ralt, self.chk_lshift, self.chk_rshift]:
@@ -632,7 +634,6 @@ class CommandEditor(QDialog):
             if final:
                 self._set_combo(self.cmb_hot_final, final)
 
-        # vJoy Button
         elif t == "vjoy_button":
             self.spn_vjoy_btn.setValue(int(action.get("button", 1)))
             mode = str(action.get("mode", "tap"))
@@ -642,7 +643,6 @@ class CommandEditor(QDialog):
             self.spn_vb_gap_ms.setValue(int(action.get("gap_ms", 60)))
             self.spn_vb_hold_ms.setValue(int(action.get("hold_ms", 2000)))
 
-        # vJoy Axis
         elif t == "vjoy_axis":
             ax = str(action.get("axis", "x")).lower()
             ia = self.cmb_vjoy_axis.findText(ax)
@@ -651,6 +651,9 @@ class CommandEditor(QDialog):
             mode = str(action.get("mode", "set_percent"))
             im = self.cmb_vjoy_axis_mode.findText(mode)
             self.cmb_vjoy_axis_mode.setCurrentIndex(im if im >= 0 else 0)
+
+            # NUEVO: from_param
+            self.chk_va_param_x.setChecked(str(action.get("from_param", "")).lower() == "x")
 
             self.spn_va_percent.setValue(float(action.get("percent", 50)))
             self.spn_va_delta.setValue(float(action.get("delta_percent", 5)))
@@ -668,7 +671,7 @@ class CommandEditor(QDialog):
             cmb.addItem(value)
             cmb.setCurrentText(value)
 
-    # ---- preview / panels ----
+    # ---- panels ----
     def _refresh_panels(self) -> None:
         t = self.cmb_type.currentText()
 
@@ -701,14 +704,27 @@ class CommandEditor(QDialog):
 
     def _refresh_vjoy_axis_fields(self) -> None:
         mode = self.cmb_vjoy_axis_mode.currentText()
+        using_param = self.chk_va_param_x.isChecked()
+
+        # si usan {x}, desactivamos el valor fijo (para evitar confusiones)
         self.lbl_va_percent.setVisible(mode == "set_percent")
         self.spn_va_percent.setVisible(mode == "set_percent")
-
         self.lbl_va_delta.setVisible(mode == "inc_percent")
         self.spn_va_delta.setVisible(mode == "inc_percent")
-
         self.lbl_va_raw.setVisible(mode == "set_raw")
         self.spn_va_raw.setVisible(mode == "set_raw")
+
+        # pero si param, deshabilitar
+        if mode == "set_percent":
+            self.spn_va_percent.setEnabled(not using_param)
+        if mode == "inc_percent":
+            self.spn_va_delta.setEnabled(not using_param)
+        if mode == "set_raw":
+            # por ahora no mezclamos set_raw con {x}
+            if using_param:
+                self.chk_va_param_x.setChecked(False)
+                using_param = False
+            self.spn_va_raw.setEnabled(True)
 
     def _update_preview(self) -> None:
         action = self._build_action()
@@ -723,7 +739,6 @@ class CommandEditor(QDialog):
 
         t = self.cmb_type.currentText()
 
-        # keyboard hotkey checks
         if t == "hotkey":
             if self.chk_lalt.isChecked() and self.chk_ralt.isChecked():
                 return "No marques Left Alt y Right Alt a la vez."
@@ -732,7 +747,6 @@ class CommandEditor(QDialog):
             if self.chk_lshift.isChecked() and self.chk_rshift.isChecked():
                 return "No marques Left Shift y Right Shift a la vez."
 
-        # vjoy validations
         if t == "vjoy_button":
             b = int(self.spn_vjoy_btn.value())
             if b < 1 or b > 64:
@@ -742,19 +756,18 @@ class CommandEditor(QDialog):
             ax = self.cmb_vjoy_axis.currentText().strip().lower()
             if ax not in VJOY_AXES:
                 return "Axis vJoy inválido."
+
             mode = self.cmb_vjoy_axis_mode.currentText()
-            if mode == "set_percent":
-                p = float(self.spn_va_percent.value())
-                if p < 0.0 or p > 100.0:
-                    return "Percent debe estar entre 0 y 100."
-            if mode == "inc_percent":
-                dp = float(self.spn_va_delta.value())
-                if dp < -100.0 or dp > 100.0:
-                    return "Delta % debe estar entre -100 y 100."
-            if mode == "set_raw":
-                v = int(self.spn_va_raw.value())
-                if v < 1 or v > 32768:
-                    return "Raw debe estar entre 1 y 32768."
+            using_param = self.chk_va_param_x.isChecked()
+
+            if mode == "set_raw" and using_param:
+                return "Para set_raw no se soporta {x} (por ahora)."
+
+            # Además: si usas {x}, te recomiendo que en frases pongas {x}
+            if using_param:
+                has_template = any("{x}" in self.list_phrases.item(i).text() for i in range(self.list_phrases.count()))
+                if not has_template:
+                    return "Has marcado {x} pero ninguna frase contiene '{x}'. Ej: 'velocidad {x}'."
 
         return None
 
@@ -776,7 +789,6 @@ class CommandEditor(QDialog):
     def _build_action(self) -> Dict[str, Any]:
         t = self.cmb_type.currentText()
 
-        # Keyboard legacy
         if t == "tap":
             return {"type": "tap", "key": {"key": self.cmb_tap_key.currentText()}}
         if t == "hold":
@@ -794,7 +806,6 @@ class CommandEditor(QDialog):
             keys.append({"key": self.cmb_hot_final.currentText()})
             return {"type": "hotkey", "keys": keys}
 
-        # vJoy button
         if t == "vjoy_button":
             mode = self.cmb_vjoy_btn_mode.currentText()
             out: Dict[str, Any] = {
@@ -811,7 +822,6 @@ class CommandEditor(QDialog):
                 out["hold_ms"] = int(self.spn_vb_hold_ms.value())
             return out
 
-        # vJoy axis
         if t == "vjoy_axis":
             mode = self.cmb_vjoy_axis_mode.currentText()
             out2: Dict[str, Any] = {
@@ -819,6 +829,21 @@ class CommandEditor(QDialog):
                 "axis": self.cmb_vjoy_axis.currentText().strip().lower(),
                 "mode": mode
             }
+
+            # NUEVO: param {x}
+            if self.chk_va_param_x.isChecked():
+                out2["from_param"] = "x"
+                out2["range"] = {"min": 0, "max": 100}
+                out2["clamp"] = True
+
+                # si por lo que sea alguien pone set_raw, no lo dejamos aquí
+                if mode == "set_raw":
+                    # fallback seguro
+                    out2["mode"] = "set_percent"
+                    out2["axis"] = out2["axis"]
+                return out2
+
+            # Valor fijo (como antes)
             if mode == "set_percent":
                 out2["percent"] = float(self.spn_va_percent.value())
             elif mode == "inc_percent":

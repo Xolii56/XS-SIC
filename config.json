@@ -8,7 +8,7 @@
       "button_index": 0
     },
     "wake_words": [
-      "control"
+      "eco"
     ],
     "wake": {
       "armed_timeout_s": 6.0,
@@ -18,7 +18,7 @@
     }
   },
   "audio": {
-    "vosk_model_path": "vosk-model-small-es-0.42",
+    "vosk_model_path": "models/vosk-model-small-es-0.42",
     "input_device": 2
   },
   "feedback": {
@@ -111,16 +111,20 @@
       }
     },
     {
-      "id": "velocidad_30",
+      "id": "velocidad_x",
       "phrases": [
-        "velocidad treinta",
-        "velocidad 30"
+        "velocidad {x}"
       ],
       "action": {
         "type": "vjoy_axis",
         "axis": "x",
         "mode": "set_percent",
-        "percent": 30
+        "from_param": "x",
+        "range": {
+          "min": 0,
+          "max": 100
+        },
+        "clamp": true
       }
     },
     {

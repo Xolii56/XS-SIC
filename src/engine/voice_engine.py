@@ -1,504 +1,474 @@
 # src/engine/voice_engine.py
+from __future__ import annotations
+
 import json
 import queue
 import re
 import threading
 import time
-import traceback
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 import sounddevice as sd
-from vosk import Model, KaldiRecognizer
-import keyboard
+from vosk import Model, KaldiRecognizer  # type: ignore
 
-# ✅ Import nuevo (unificado): keyboard / vJoy / both
 from src.engine.executor import execute_action
 
-try:
-    import winsound  # type: ignore
-    HAS_WINSOUND = True
-except Exception:
-    HAS_WINSOUND = False
 
-try:
-    import pygame  # type: ignore
-    HAS_PYGAME = True
-except Exception:
-    pygame = None
-    HAS_PYGAME = False
+# -------------------------
+# Utils: normalización texto
+# -------------------------
+_WS_RE = re.compile(r"\s+")
+_PUNCT_RE = re.compile(r"[^\w\sáéíóúüñ]+" , re.IGNORECASE)
 
-SAMPLE_RATE = 16000
-BLOCKSIZE = 8000
+def normalize_text(s: str) -> str:
+    s = (s or "").strip().lower()
+    s = _PUNCT_RE.sub(" ", s)
+    s = _WS_RE.sub(" ", s).strip()
+    return s
 
 
-def normalize(text: str) -> str:
-    text = text.lower().strip()
-    text = re.sub(r"[^\w\sáéíóúüñ]", " ", text, flags=re.IGNORECASE)
-    text = re.sub(r"\s+", " ", text)
-    return text
+# -------------------------
+# Parser números ES (0..100)
+# -------------------------
+_UNITS = {
+    "cero": 0, "uno": 1, "una": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5,
+    "seis": 6, "siete": 7, "ocho": 8, "nueve": 9,
+}
+_TEENS = {
+    "diez": 10, "once": 11, "doce": 12, "trece": 13, "catorce": 14, "quince": 15,
+    "dieciseis": 16, "dieciséis": 16, "diecisiete": 17, "dieciocho": 18, "diecinueve": 19,
+}
+_TWENTIES = {
+    "veinte": 20, "veintiuno": 21, "veintiuna": 21, "veintidos": 22, "veintidós": 22,
+    "veintitres": 23, "veintitrés": 23, "veinticuatro": 24, "veinticinco": 25,
+    "veintiseis": 26, "veintiséis": 26, "veintisiete": 27, "veintiocho": 28, "veintinueve": 29,
+}
+_TENS = {
+    "treinta": 30, "cuarenta": 40, "cincuenta": 50, "sesenta": 60,
+    "setenta": 70, "ochenta": 80, "noventa": 90,
+}
+_NUM_TOKEN_RE = re.compile(r"^\d{1,3}$")
 
-
-def beep(enabled: bool, freq_hz: int, duration_ms: int) -> None:
-    if not enabled:
-        return
-    if HAS_WINSOUND:
-        try:
-            winsound.Beep(int(freq_hz), int(duration_ms))
-        except Exception:
-            print("\a", end="", flush=True)
-    else:
-        print("\a", end="", flush=True)
-
-
-def tokens(text: str) -> List[str]:
-    return [t for t in normalize(text).split(" ") if t]
-
-
-def match_best_command(text: str, commands: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    tks = tokens(text)
-    if not tks:
+def parse_number_es_0_100(text: str) -> Optional[int]:
+    t = normalize_text(text)
+    if not t:
         return None
 
-    best = None
-    best_len = 0
+    if _NUM_TOKEN_RE.match(t):
+        v = int(t)
+        return v if 0 <= v <= 100 else None
 
-    for cmd in commands:
-        phrases = cmd.get("phrases", [])
-        if not isinstance(phrases, list):
-            continue
+    # exact maps
+    if t in _UNITS: return _UNITS[t]
+    if t in _TEENS: return _TEENS[t]
+    if t in _TWENTIES: return _TWENTIES[t]
+    if t in _TENS: return _TENS[t]
+    if t in ("cien", "ciento"): return 100
 
-        for phr in phrases:
-            pt = tokens(phr)
-            if not pt:
-                continue
-            L = len(pt)
-            if L < best_len:
-                continue
+    parts = t.split()
 
-            found = False
-            for i in range(0, len(tks) - L + 1):
-                if tks[i:i + L] == pt:
-                    found = True
-                    break
+    # "treinta y cinco"
+    if len(parts) == 3 and parts[1] == "y":
+        ten, unit = parts[0], parts[2]
+        if ten in _TENS and unit in _UNITS:
+            v = _TENS[ten] + _UNITS[unit]
+            return v if 0 <= v <= 100 else None
 
-            if found and L >= best_len:
-                best = cmd
-                best_len = L
+    return None
 
-    return best
+
+# -------------------------
+# Templates con {param}
+# -------------------------
+_PARAM_RE = re.compile(r"\{([a-zA-Z_]\w*)\}")
+
+def template_to_tokens(phrase_raw: str) -> Tuple[bool, List[str], List[str]]:
+    """
+    Convierte "velocidad {x}" a tokens:
+      (has_params=True, param_names=["x"], tokens=["velocidad","{x}"])
+    Los literales se normalizan con normalize_text() y se tokenizan por espacios.
+    """
+    raw = phrase_raw or ""
+    matches = list(_PARAM_RE.finditer(raw))
+    if not matches:
+        # tokens literales
+        toks = normalize_text(raw).split()
+        return (False, [], toks)
+
+    param_names = [m.group(1) for m in matches]
+    tokens: List[str] = []
+
+    last = 0
+    for m in matches:
+        lit = raw[last:m.start()]
+        lit_norm = normalize_text(lit)
+        if lit_norm:
+            tokens.extend(lit_norm.split())
+        tokens.append("{" + m.group(1).lower() + "}")
+        last = m.end()
+
+    tail = raw[last:]
+    tail_norm = normalize_text(tail)
+    if tail_norm:
+        tokens.extend(tail_norm.split())
+
+    return (True, [p.lower() for p in param_names], tokens)
 
 
 @dataclass
-class VoiceEngineState:
+class CommandTemplate:
+    cmd_id: str
+    phrase_raw: str
+    action: Dict[str, Any]
+
+    has_params: bool
+    param_names: List[str]
+    tokens: List[str]
+
+
+# -------------------------
+# Engine State
+# -------------------------
+@dataclass
+class EngineState:
     running: bool = False
-    last_error: Optional[str] = None
+    last_error: str = ""
 
 
 class VoiceEngine:
     def __init__(self, cfg: Dict[str, Any], on_log=None):
         self.cfg = cfg
-        self.on_log = on_log
+        self.on_log = on_log or (lambda s: None)
+        self.state = EngineState(False, "")
 
-        self.state = VoiceEngineState(False, None)
-        self._thread: Optional[threading.Thread] = None
-        self._stop_event = threading.Event()
-
-        self._audio_q: "queue.Queue[bytes]" = queue.Queue()
-
-        self._model_path = ""
         self._model: Optional[Model] = None
-        self._rec: Optional[KaldiRecognizer] = None
+        self._thread: Optional[threading.Thread] = None
+        self._stop = threading.Event()
 
-        # HOT RELOAD
-        self._cfg_lock = threading.Lock()
-        self._config_version = 0
+        self.templates: List[CommandTemplate] = []
+        self.templates_with_params: int = 0
+        self.templates_with_x: int = 0
+
+        self.log(f"[Engine] voice_engine file={__file__}")
 
         self._load_model_from_cfg()
+        self._compile_templates()
 
-    def _log(self, msg: str) -> None:
-        if self.on_log:
-            self.on_log(msg)
-        else:
-            print(msg)
-
-    # ---------- cfg snapshot ----------
-    def _snapshot_cfg(self) -> Dict[str, Any]:
-        with self._cfg_lock:
-            return dict(self.cfg)
-
-    def _activation_mode(self, cfg: Dict[str, Any]) -> str:
-        return cfg.get("activation", {}).get("mode", "ptt")
-
-    def _ptt_source(self, cfg: Dict[str, Any]) -> str:
-        return cfg.get("activation", {}).get("ptt_source", "keyboard")
-
-    def _ptt_key(self, cfg: Dict[str, Any]) -> str:
-        return cfg.get("activation", {}).get("ptt_key", "f9")
-
-    def _ptt_joystick(self, cfg: Dict[str, Any]) -> Dict[str, int]:
-        pj = cfg.get("activation", {}).get("ptt_joystick", {}) or {}
-        di = int(pj.get("device_index", 0))
-        bi = int(pj.get("button_index", 0))
-        return {"device_index": di, "button_index": bi}
-
-    def _wake_words(self, cfg: Dict[str, Any]) -> List[str]:
-        ww = cfg.get("activation", {}).get("wake_words", [])
-        return [normalize(w) for w in ww if isinstance(w, str)]
-
-    def _wake_settings(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
-        return cfg.get("activation", {}).get("wake", {}) or {}
-
-    def _beep_cfg(self, cfg: Dict[str, Any]) -> Tuple[bool, int, int]:
-        fb = cfg.get("feedback", {})
-        return (
-            bool(fb.get("beep_enabled", True)),
-            int(fb.get("beep_freq_hz", 1200)),
-            int(fb.get("beep_duration_ms", 120)),
-        )
-
-    def _commands(self, cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
-        cmds = cfg.get("commands", [])
-        if not isinstance(cmds, list):
-            return []
-        out = []
-        for c in cmds:
-            if not isinstance(c, dict):
-                continue
-            phrases = c.get("phrases", [])
-            if not isinstance(phrases, list):
-                phrases = []
-            c2 = dict(c)
-            c2["phrases"] = [normalize(p) for p in phrases if isinstance(p, str)]
-            out.append(c2)
-        return out
-
-    def _input_device(self, cfg: Dict[str, Any]):
-        return cfg.get("audio", {}).get("input_device", None)
-
-    # ---------- vosk ----------
-    def _load_model_from_cfg(self) -> None:
-        model_path = self.cfg.get("audio", {}).get("vosk_model_path")
-        if not isinstance(model_path, str) or not model_path.strip():
-            raise ValueError("audio.vosk_model_path no está configurado")
-        model_path = model_path.strip()
-        if model_path != self._model_path:
-            self._log(f"[VOSK] Cargando modelo: {model_path}")
-            self._model_path = model_path
-            self._model = Model(model_path)
-            self._rec = KaldiRecognizer(self._model, SAMPLE_RATE)
-
-    def _reset_recognizer(self) -> None:
-        assert self._model is not None
-        self._rec = KaldiRecognizer(self._model, SAMPLE_RATE)
-
-    # ---------- audio ----------
-    def _audio_callback(self, indata, frames, time_info, status) -> None:
+    def log(self, msg: str) -> None:
         try:
-            self._audio_q.put(bytes(indata))
+            self.on_log(msg)
         except Exception:
             pass
 
-    # ---------- public ----------
+    def set_config(self, cfg: Dict[str, Any]) -> None:
+        self.cfg = cfg
+        self._compile_templates()
+        self.log(
+            f"[Engine] Config updated. Templates loaded={len(self.templates)} "
+            f"templates_with_params={self.templates_with_params} templates_with_x={self.templates_with_x}"
+        )
+
     def start(self) -> None:
         if self.state.running:
             return
-        self._stop_event.clear()
-        self.state.running = True
-        self.state.last_error = None
-        self._thread = threading.Thread(target=self._run_guarded, daemon=True)
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
-        self._log("[ENGINE] Iniciado")
+        self.state.running = True
+        mode = (self.cfg.get("activation", {}) or {}).get("mode", "ptt")
+        backend = ((self.cfg.get("output", {}) or {}).get("backend", "keyboard"))
+        self.log("[Engine] Started.")
+        self.log(f"[Engine] Mode={mode}  backend={backend}")
 
     def stop(self) -> None:
-        if not self.state.running:
-            return
-        self._stop_event.set()
-        if self._thread:
-            self._thread.join(timeout=3.0)
+        self._stop.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
         self.state.running = False
-        self._log("[ENGINE] Parado")
+        self.log("[Engine] Stopped.")
 
-    def set_config(self, new_cfg: Dict[str, Any]) -> None:
-        with self._cfg_lock:
-            self.cfg = new_cfg
-            self._config_version += 1
-        self._load_model_from_cfg()
-        self._log(f"[ENGINE] Config aplicada (v{self._config_version})")
+    def _load_model_from_cfg(self) -> None:
+        audio = self.cfg.get("audio", {}) or {}
+        model_path = str(audio.get("vosk_model_path", "")).strip()
+        if not model_path:
+            raise ValueError("audio.vosk_model_path vacío")
 
-    # ---------- robust wrapper ----------
-    def _run_guarded(self) -> None:
-        retry = 0
-        while not self._stop_event.is_set():
-            try:
-                self._run_loop_once()
-                retry = 0
-            except Exception:
-                retry += 1
-                tb = traceback.format_exc()
-                self.state.last_error = tb
-                self._log("[ENGINE] ERROR FATAL en el motor (no se cierra la UI):")
-                self._log(tb)
-                wait_s = min(5.0, 0.5 * retry)
-                self._log(f"[ENGINE] Reintentando en {wait_s:.1f}s...")
-                time.sleep(wait_s)
+        self.log("[Engine] Cargando modelo Vosk...")
+        self._model = Model(model_path)
+        self.log("[Engine] Modelo Vosk cargado.")
 
-        self.state.running = False
-        self._log("[ENGINE] Loop terminado (stop_event)")
+    def _compile_templates(self) -> None:
+        cmds = self.cfg.get("commands", [])
+        if not isinstance(cmds, list):
+            cmds = []
 
-    # ---------- joystick ----------
-    def _init_joystick(self, device_index: int):
-        if not HAS_PYGAME:
-            raise RuntimeError("pygame no está instalado. Instala con: python -m pip install pygame")
-        assert pygame is not None
+        out: List[CommandTemplate] = []
+        with_params = 0
+        with_x = 0
 
-        pygame.init()
-        pygame.joystick.init()
+        phrases_with_braces: List[str] = []
 
-        count = pygame.joystick.get_count()
-        if count <= 0:
-            raise RuntimeError("No se detectan joysticks/HID por pygame.")
+        for c in cmds:
+            if not isinstance(c, dict):
+                continue
+            cid = str(c.get("id", "")).strip()
+            phrases = c.get("phrases", [])
+            action = c.get("action", {}) or {}
+            if not cid or not isinstance(phrases, list):
+                continue
 
-        if device_index < 0 or device_index >= count:
-            raise RuntimeError(f"Joystick index inválido: {device_index}. Detectados: {count}")
+            for phr in phrases:
+                pr = str(phr)
 
-        joy = pygame.joystick.Joystick(device_index)
-        joy.init()
-        return joy
+                if "{" in pr or "}" in pr:
+                    phrases_with_braces.append(f"{cid}: {pr}")
 
-    # ---------- main loop ----------
-    def _run_loop_once(self) -> None:
-        self._load_model_from_cfg()
-        self._reset_recognizer()
-        assert self._rec is not None
+                has_params, param_names, tokens = template_to_tokens(pr)
+                if has_params:
+                    with_params += 1
+                    if "x" in param_names:
+                        with_x += 1
 
-        cfg = self._snapshot_cfg()
-        local_cfg_ver = self._config_version
+                out.append(CommandTemplate(
+                    cmd_id=cid,
+                    phrase_raw=pr,
+                    action=action,
+                    has_params=has_params,
+                    param_names=param_names,
+                    tokens=tokens,
+                ))
 
-        beep_enabled, beep_freq, beep_dur = self._beep_cfg(cfg)
-        mode = self._activation_mode(cfg)
+        self.templates = out
+        self.templates_with_params = with_params
+        self.templates_with_x = with_x
 
-        dev = self._input_device(cfg)
+        self.log(f"[Engine] Templates loaded={len(out)} templates_with_params={with_params} templates_with_x={with_x}")
+        if phrases_with_braces:
+            self.log("[Engine] Phrases with braces detected:")
+            for s in phrases_with_braces[:20]:
+                self.log(f"  - {s}")
 
-        self._log(f"[AUDIO] Input device: {dev if dev is not None else 'default'}")
-        self._log(f"[ENGINE] Modo: {mode}")
+        from_param_count = 0
+        for tpl in out:
+            if isinstance(tpl.action, dict) and "from_param" in tpl.action:
+                from_param_count += 1
+        self.log(f"[Engine] Actions with from_param={from_param_count}")
 
-        # WAKE settings (afinados)
-        ws = self._wake_settings(cfg)
-        armed_timeout_s = float(ws.get("armed_timeout_s", 6.0))
-        silence_to_finalize_s = float(ws.get("silence_to_finalize_s", 1.1))
-        min_listen_after_wake_s = float(ws.get("min_listen_after_wake_s", 1.2))
-        require_speech_after_wake = bool(ws.get("require_speech_after_wake", True))
+    # -------------------------
+    # Matching
+    # -------------------------
+    def _match_param_tokens_end(self, tpl: CommandTemplate, text_tokens: List[str]) -> Optional[Dict[str, Any]]:
+        """
+        Matcher robusto: soporta 1 parámetro y que esté al final.
+          template: ["velocidad", "{x}"]
+          text:     ["velocidad", "cuarenta"]  o ["velocidad","treinta","y","cinco"]
+        """
+        if not tpl.has_params:
+            return None
+        if len(tpl.param_names) != 1:
+            return None
 
-        # PTT backend (hot-reloadable)
-        ptt_source = self._ptt_source(cfg)
-        ptt_key = self._ptt_key(cfg)
+        pname = tpl.param_names[0]
+        placeholder = "{" + pname + "}"
 
-        joy = None
-        joy_device_index = None
-        joy_button_index = None
+        if placeholder not in tpl.tokens:
+            return None
 
-        def setup_ptt_backend():
-            nonlocal ptt_source, ptt_key, joy, joy_device_index, joy_button_index, cfg
+        # Solo soportamos placeholder al final de la plantilla (por ahora)
+        if tpl.tokens[-1] != placeholder:
+            return None
 
-            ptt_source = self._ptt_source(cfg)
-            ptt_key = self._ptt_key(cfg)
+        prefix = tpl.tokens[:-1]
+        if len(text_tokens) <= len(prefix):
+            return None
 
-            if mode != "ptt":
-                joy = None
-                joy_device_index = None
-                joy_button_index = None
-                return
+        # prefix exact match
+        if text_tokens[:len(prefix)] != prefix:
+            return None
 
-            if ptt_source == "keyboard":
-                joy = None
-                joy_device_index = None
-                joy_button_index = None
-                self._log(f"[PTT] Fuente: keyboard  key={ptt_key}")
-            else:
-                pj = self._ptt_joystick(cfg)
-                joy_device_index = pj["device_index"]
-                joy_button_index = pj["button_index"]
-                self._log(f"[PTT] Fuente: joystick  device={joy_device_index} button={joy_button_index}")
-                joy = self._init_joystick(joy_device_index)
-                try:
-                    self._log(f"[PTT] Joystick: {joy.get_name()}  (btns={joy.get_numbuttons()})")
-                except Exception:
-                    self._log("[PTT] Joystick: ?")
+        value_tokens = text_tokens[len(prefix):]
+        if not value_tokens:
+            return None
 
-        setup_ptt_backend()
+        value_str = " ".join(value_tokens).strip()
+        num = parse_number_es_0_100(value_str)
+        if num is None:
+            return None
 
-        # limpiar cola audio
-        while True:
-            try:
-                self._audio_q.get_nowait()
-            except queue.Empty:
-                break
+        return {pname: num}
 
-        was_ptt_down = False
+    def _match_command(self, text_final: str) -> Tuple[Optional[CommandTemplate], Dict[str, Any]]:
+        tnorm = normalize_text(text_final)
+        text_tokens = tnorm.split()
 
-        # WAKE state
-        armed = False
-        armed_until = 0.0
-        wake_started_at = 0.0
-        heard_speech_after_wake = False
-        last_partial = ""
-        last_partial_change_t = 0.0
+        # 1) Param templates
+        for tpl in self.templates:
+            if not tpl.has_params:
+                continue
 
-        def ptt_is_down() -> bool:
-            nonlocal joy
-            if ptt_source == "keyboard":
-                try:
-                    return keyboard.is_pressed(ptt_key)
-                except Exception:
-                    return False
+            params = self._match_param_tokens_end(tpl, text_tokens)
+            if params is not None:
+                return tpl, params
 
-            if joy is None or joy_button_index is None:
-                return False
+        # 2) Exact templates (sin params)
+        for tpl in self.templates:
+            if tpl.has_params:
+                continue
+            if text_tokens == tpl.tokens:
+                return tpl, {}
 
-            assert pygame is not None
-            pygame.event.pump()
-            try:
-                return bool(joy.get_button(int(joy_button_index)))
-            except Exception:
-                return False
+        return None, {}
 
-        with sd.RawInputStream(
-            samplerate=SAMPLE_RATE,
-            blocksize=BLOCKSIZE,
-            dtype="int16",
-            channels=1,
-            callback=self._audio_callback,
-            device=dev
-        ):
-            while not self._stop_event.is_set():
-                # HOT RELOAD
-                if local_cfg_ver != self._config_version:
-                    cfg = self._snapshot_cfg()
-                    local_cfg_ver = self._config_version
+    def _action_with_params(self, action: Dict[str, Any], params: Dict[str, Any]) -> Dict[str, Any]:
+        a = dict(action)
+        t = str(a.get("type", ""))
 
-                    beep_enabled, beep_freq, beep_dur = self._beep_cfg(cfg)
-                    dev = self._input_device(cfg)
+        if t == "vjoy_axis":
+            mode = str(a.get("mode", "set_percent"))
+            if mode == "set_percent" and "from_param" in a:
+                pname = str(a.get("from_param", "")).strip().lower()
+                if pname and pname in params:
+                    v = float(params[pname])
 
-                    ws = self._wake_settings(cfg)
-                    armed_timeout_s = float(ws.get("armed_timeout_s", 6.0))
-                    silence_to_finalize_s = float(ws.get("silence_to_finalize_s", 1.1))
-                    min_listen_after_wake_s = float(ws.get("min_listen_after_wake_s", 1.2))
-                    require_speech_after_wake = bool(ws.get("require_speech_after_wake", True))
+                    rr = a.get("range", {}) or {}
+                    mn = float(rr.get("min", 0))
+                    mx = float(rr.get("max", 100))
+                    if a.get("clamp", True):
+                        v = max(mn, min(mx, v))
+                    else:
+                        if v < mn or v > mx:
+                            raise ValueError(f"Param {pname} fuera de rango ({mn}..{mx}): {v}")
 
+                    a["percent"] = v
+        return a
+
+    def _input_device(self) -> Optional[int]:
+        return (self.cfg.get("audio", {}) or {}).get("input_device", None)
+
+    # -------------------------
+    # Audio loop
+    # -------------------------
+    def _run_loop(self) -> None:
+        try:
+            assert self._model is not None
+            rec = KaldiRecognizer(self._model, 16000)
+            rec.SetWords(False)
+
+            act = self.cfg.get("activation", {}) or {}
+            mode = str(act.get("mode", "ptt")).lower()
+
+            wake_words = [normalize_text(x) for x in (act.get("wake_words", []) or []) if str(x).strip()]
+            wake_cfg = act.get("wake", {}) or {}
+
+            armed_timeout_s = float(wake_cfg.get("armed_timeout_s", 6.0))
+            min_listen_after_wake_s = float(wake_cfg.get("min_listen_after_wake_s", 1.2))
+            require_speech_after_wake = bool(wake_cfg.get("require_speech_after_wake", True))
+
+            q: "queue.Queue[bytes]" = queue.Queue()
+
+            def callback(indata, frames, time_info, status):
+                q.put(bytes(indata))
+
+            dev = self._input_device()
+
+            armed = False
+            armed_at = 0.0
+            heard_any_speech = False
+
+            with sd.RawInputStream(
+                samplerate=16000,
+                blocksize=8000,
+                dtype="int16",
+                channels=1,
+                callback=callback,
+                device=dev,
+            ):
+                while not self._stop.is_set():
                     try:
-                        setup_ptt_backend()
-                        self._log(f"[ENGINE] Hot-reload OK (v{local_cfg_ver})")
-                    except Exception as e:
-                        self._log(f"[ENGINE] Hot-reload ERROR: {e}")
-
-                consumed = False
-                while True:
-                    try:
-                        data = self._audio_q.get_nowait()
+                        data = q.get(timeout=0.2)
                     except queue.Empty:
-                        break
-                    consumed = True
-                    self._rec.AcceptWaveform(data)
-
-                if not consumed:
-                    time.sleep(0.01)
-
-                if mode == "ptt":
-                    down = ptt_is_down()
-
-                    if down and not was_ptt_down:
-                        self._reset_recognizer()
-                        was_ptt_down = True
                         continue
 
-                    if (not down) and was_ptt_down:
-                        was_ptt_down = False
-                        try:
-                            result_json = self._rec.FinalResult()
-                            text = json.loads(result_json).get("text", "")
-                        except Exception:
-                            text = ""
-                        text = normalize(text)
-                        if not text:
-                            self._log("[PTT] Sin voz detectada")
+                    if rec.AcceptWaveform(data):
+                        res = json.loads(rec.Result() or "{}")
+                        txt_raw = res.get("text", "")
+                        txt = normalize_text(txt_raw)
+
+                        if not txt:
                             continue
 
-                        cmd = match_best_command(text, self._commands(cfg))
-                        if cmd:
-                            beep(beep_enabled, beep_freq, beep_dur)
-                            try:
-                                execute_action(cmd["action"], cfg)
-                                self._log(f"[PTT] OK: {cmd.get('id','?')}  (oído: {text})")
-                            except Exception as e:
-                                self._log(f"[PTT] ERROR ejecutando {cmd.get('id','?')}: {e}")
-                        else:
-                            self._log(f"[PTT] Sin comando (oído: {text})")
+                        self.log(f"[ASR-FINAL] text='{txt}'")
 
-                else:
-                    # ---- WAKE MODE ----
-                    try:
-                        partial = json.loads(self._rec.PartialResult()).get("partial", "")
-                    except Exception:
-                        partial = ""
-                    partial = normalize(partial)
+                        if mode == "wake":
+                            if not armed:
+                                if txt in wake_words:
+                                    armed = True
+                                    armed_at = time.time()
+                                    heard_any_speech = False
+                                    self.log(f"[Wake] Wake word detected: '{txt}'")
+                                continue
 
-                    now = time.time()
+                            heard_any_speech = True
 
-                    if partial and partial != last_partial:
-                        last_partial = partial
-                        last_partial_change_t = now
-                        if armed:
-                            heard_speech_after_wake = True
-
-                    if not armed:
-                        if partial and any(w in partial for w in self._wake_words(cfg)):
-                            armed = True
-                            armed_until = now + armed_timeout_s
-                            wake_started_at = now
-                            heard_speech_after_wake = False
-                            last_partial = ""
-                            last_partial_change_t = 0.0
-
-                            self._log("[WAKE] Activado. Di el comando…")
-                            self._reset_recognizer()
-                            continue
-                    else:
-                        if now > armed_until:
-                            armed = False
-                            self._log("[WAKE] Timeout (sin comando).")
-                            self._reset_recognizer()
-                            continue
-
-                        if (now - wake_started_at) < min_listen_after_wake_s:
-                            continue
-
-                        if require_speech_after_wake and (not heard_speech_after_wake):
-                            continue
-
-                        if last_partial_change_t and (now - last_partial_change_t) > silence_to_finalize_s:
-                            try:
-                                final = json.loads(self._rec.FinalResult()).get("text", "")
-                            except Exception:
-                                final = ""
-                            final = normalize(final)
-
-                            if final:
-                                cmd = match_best_command(final, self._commands(cfg))
-                                if cmd:
-                                    beep(beep_enabled, beep_freq, beep_dur)
-                                    try:
-                                        execute_action(cmd["action"], cfg)
-                                        self._log(f"[WAKE] OK: {cmd.get('id','?')}  (oído: {final})")
-                                    except Exception as e:
-                                        self._log(f"[WAKE] ERROR ejecutando {cmd.get('id','?')}: {e}")
-                                else:
-                                    self._log(f"[WAKE] Sin comando (oído: {final})")
+                            tpl, params = self._match_command(txt)
+                            self.log(f"[CMD] normalized='{txt}'")
+                            if tpl is None:
+                                self.log("[CMD] nomatch")
                             else:
-                                self._log("[WAKE] Sin voz detectada (final vacío).")
+                                self.log(f"[CMD] match id='{tpl.cmd_id}' params={params}")
+                                try:
+                                    runtime_action = self._action_with_params(tpl.action, params)
+                                    execute_action(runtime_action, self.cfg)
+                                    self.log(f"[EXEC] ok ({tpl.cmd_id})")
+                                except Exception as e:
+                                    self.state.last_error = str(e)
+                                    self.log(f"[EXEC] ERROR ({tpl.cmd_id}): {e}")
+                                armed = False
+                                continue
 
-                            armed = False
-                            last_partial = ""
-                            last_partial_change_t = 0.0
-                            heard_speech_after_wake = False
-                            self._reset_recognizer()
+                            now = time.time()
+                            if now - armed_at < min_listen_after_wake_s:
+                                continue
+                            if now - armed_at >= armed_timeout_s:
+                                if require_speech_after_wake and not heard_any_speech:
+                                    self.log("[Wake] Timeout sin comando (no speech).")
+                                else:
+                                    self.log("[Wake] Timeout sin comando.")
+                                armed = False
+                                continue
+
+                        else:
+                            tpl, params = self._match_command(txt)
+                            self.log(f"[CMD] normalized='{txt}'")
+                            if tpl is None:
+                                self.log("[CMD] nomatch")
+                                continue
+
+                            self.log(f"[CMD] match id='{tpl.cmd_id}' params={params}")
+                            try:
+                                runtime_action = self._action_with_params(tpl.action, params)
+                                execute_action(runtime_action, self.cfg)
+                                self.log(f"[EXEC] ok ({tpl.cmd_id})")
+                            except Exception as e:
+                                self.state.last_error = str(e)
+                                self.log(f"[EXEC] ERROR ({tpl.cmd_id}): {e}")
+
+                    else:
+                        if mode == "wake" and armed:
+                            now = time.time()
+                            if now - armed_at < min_listen_after_wake_s:
+                                continue
+                            if now - armed_at >= armed_timeout_s:
+                                if require_speech_after_wake and not heard_any_speech:
+                                    self.log("[Wake] Timeout sin comando (no speech).")
+                                else:
+                                    self.log("[Wake] Timeout sin comando.")
+                                armed = False
+                                continue
+
+        except Exception as e:
+            self.state.last_error = str(e)
+            self.log(f"[Engine] ERROR: {e}")
+        finally:
+            self.state.running = False

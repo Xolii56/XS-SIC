@@ -668,20 +668,36 @@ class MainWindow(QMainWindow):
             if self.engine and getattr(self.engine, "state", None) and self.engine.state.running:
                 self._apply_to_engine()
 
+    # -------------------------
+    # FIX: Add/Edit auto-apply
+    # -------------------------
     def _add_cmd(self) -> None:
         dlg = CommandEditor(self)
         if dlg.exec() == QDialog.Accepted:
             cmd = dlg.get_command()
+
             cmds = self.cfg.get("commands", [])
             if not isinstance(cmds, list):
                 cmds = []
+
             ids = {c.get("id") for c in cmds if isinstance(c, dict)}
-            if cmd["id"] in ids:
+            if cmd.get("id") in ids:
                 QMessageBox.warning(self, "ID duplicado", "Ya existe un comando con ese ID.")
                 return
+
             cmds.append(cmd)
             self.cfg["commands"] = cmds
             self._refresh_table()
+
+            self.log(f"[UI] Comando añadido: id='{cmd.get('id')}' frases={cmd.get('phrases')}")
+
+            # auto-apply si motor activo
+            if self.engine and getattr(self.engine, "state", None) and self.engine.state.running:
+                try:
+                    self.engine.set_config(self.cfg)
+                    self.log("[UI] Auto-aplicado al motor (motor activo).")
+                except Exception as e:
+                    self.log(f"[UI] ERROR auto-aplicando al motor: {e}")
 
     def _edit_cmd(self) -> None:
         row = self._selected_row()
@@ -694,14 +710,26 @@ class MainWindow(QMainWindow):
         dlg = CommandEditor(self, old)
         if dlg.exec() == QDialog.Accepted:
             cmd = dlg.get_command()
-            if cmd["id"] != old.get("id"):
+
+            if cmd.get("id") != old.get("id"):
                 ids = {c.get("id") for c in cmds if isinstance(c, dict)}
-                if cmd["id"] in ids:
+                if cmd.get("id") in ids:
                     QMessageBox.warning(self, "ID duplicado", "Ya existe un comando con ese ID.")
                     return
+
             cmds[row] = cmd
             self.cfg["commands"] = cmds
             self._refresh_table()
+
+            self.log(f"[UI] Comando editado: old='{old.get('id')}' new='{cmd.get('id')}' frases={cmd.get('phrases')}")
+
+            # auto-apply si motor activo
+            if self.engine and getattr(self.engine, "state", None) and self.engine.state.running:
+                try:
+                    self.engine.set_config(self.cfg)
+                    self.log("[UI] Auto-aplicado al motor (motor activo).")
+                except Exception as e:
+                    self.log(f"[UI] ERROR auto-aplicando al motor: {e}")
 
     def _del_cmd(self) -> None:
         row = self._selected_row()
@@ -713,6 +741,14 @@ class MainWindow(QMainWindow):
         del cmds[row]
         self.cfg["commands"] = cmds
         self._refresh_table()
+
+        # auto-apply si motor activo
+        if self.engine and getattr(self.engine, "state", None) and self.engine.state.running:
+            try:
+                self.engine.set_config(self.cfg)
+                self.log("[UI] Auto-aplicado al motor (motor activo).")
+            except Exception as e:
+                self.log(f"[UI] ERROR auto-aplicando al motor: {e}")
 
     def _load_cfg_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Cargar config", "", "JSON (*.json)")

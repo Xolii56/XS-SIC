@@ -2,10 +2,14 @@
 # Motor de ejecución de teclado en Windows usando SendInput
 # Soporta left/right Ctrl, Alt, Shift
 # Soporta tap, hold, double_tap y hotkey
+# (Actualizado: acepta params opcional para integrarse con executor.py)
+
+from __future__ import annotations
 
 import time
 import ctypes
 from ctypes import wintypes
+from typing import Optional, Dict, Any
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 
@@ -105,7 +109,7 @@ def _is_extended(vk: int) -> bool:
     )
 
 
-def _send_vk(vk: int, key_up=False):
+def _send_vk(vk: int, key_up: bool = False) -> None:
     flags = KEYEVENTF_SCANCODE
     if _is_extended(vk):
         flags |= KEYEVENTF_EXTENDEDKEY
@@ -127,18 +131,22 @@ def _send_vk(vk: int, key_up=False):
         raise ctypes.WinError(ctypes.get_last_error())
 
 
-def key_down(vk): _send_vk(vk, False)
-def key_up(vk): _send_vk(vk, True)
+def key_down(vk: int) -> None:
+    _send_vk(vk, False)
 
 
-def tap(vk, delay=0.03):
+def key_up(vk: int) -> None:
+    _send_vk(vk, True)
+
+
+def tap(vk: int, delay: float = 0.03) -> None:
     key_down(vk)
     time.sleep(delay)
     key_up(vk)
 
 
 def key_to_vk(key: dict) -> int:
-    name = key["key"].lower()
+    name = str(key["key"]).lower()
     side = key.get("side")
 
     if name == "ctrl":
@@ -171,8 +179,14 @@ def key_to_vk(key: dict) -> int:
     raise ValueError(f"Tecla no soportada: {key}")
 
 
-def execute_action(action: dict):
-    t = action["type"]
+def execute_action(action: dict, params: Optional[Dict[str, Any]] = None) -> None:
+    """
+    Ejecuta acciones de teclado (tap/hold/double_tap/hotkey).
+    params existe solo por compatibilidad con executor.py / comandos parametrizados.
+    """
+    params = params or {}
+
+    t = str(action.get("type", "")).lower()
 
     if t == "tap":
         vk = key_to_vk(action["key"])
@@ -182,14 +196,14 @@ def execute_action(action: dict):
         vk = key_to_vk(action["key"])
         seconds = float(action.get("seconds", 1.0))
         key_down(vk)
-        time.sleep(seconds)
+        time.sleep(max(0.01, seconds))
         key_up(vk)
 
     elif t == "double_tap":
         vk = key_to_vk(action["key"])
         interval = float(action.get("interval_ms", 120)) / 1000.0
         tap(vk)
-        time.sleep(interval)
+        time.sleep(max(0.01, interval))
         tap(vk)
 
     elif t == "hotkey":
@@ -208,4 +222,4 @@ def execute_action(action: dict):
             key_up(key_to_vk(k))
 
     else:
-        raise ValueError(f"Tipo de acción desconocido: {t}")
+        raise ValueError(f"Tipo de acción desconocido (executor_win): {t}")
